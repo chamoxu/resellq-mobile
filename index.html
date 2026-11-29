@@ -31,7 +31,20 @@
   <script type="module">
     import { start } from './js/app.js';
     start();
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator) {
+      // Nouvelle version installée pendant que l'app est ouverte : on recharge une fois pour l'afficher tout de suite.
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // Jamais au milieu d'une saisie ou d'une analyse photo : la nouvelle version attendra la prochaine ouverture.
+        const busy = document.querySelector('.sheet-wrap') || /^#\/analyse/.test(location.hash);
+        if (hadController && !reloaded && !busy) { reloaded = true; location.reload(); }
+      });
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+        // Vérifie aussi à chaque retour au premier plan (l'app reste souvent ouverte en arrière-plan sur iPhone).
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+      }).catch(() => {});
+    }
   </script>
 </body>
 </html>
