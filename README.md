@@ -1,13 +1,13 @@
 # ResellQ mobile (iPhone)
 
-La version téléphone de ResellQ, pour le terrain : **analyse photo par IA** (verdict ACHETER / NÉGOCIER / PASSER), **stock**, **achat rapide**, **vente**, **calculateur de rentabilité**, objectif du mois.
+La version téléphone de ResellQ, pour le terrain : **analyse photo avec Claude** (verdict ACHETER / NÉGOCIER / PASSER), **stock**, **achat rapide**, **vente**, **calculateur de rentabilité**, objectif du mois.
 C'est une application web installable (PWA) : gratuite, sans App Store, sans compte Apple payant, sans Mac, sans serveur.
 
 - Tes données restent **sur ton téléphone** (stockage interne de Safari). Ce dépôt ne contient que le code, jamais tes données.
 - Elle marche **hors ligne** (brocante, vide-grenier, sous-sol sans réseau).
 - Mêmes calculs que l'application PC (bénéfice net, réel/estimé, ROI, marge, prix d'achat max).
 - Aucun mot de passe, aucun cookie de plateforme, aucune lecture des sites Vinted / Leboncoin / eBay.
-- Seule exception au « tout sur le téléphone » : l'**analyse photo**, quand tu la lances, envoie ses photos à Anthropic (l'IA Claude) avec **ta** clé API. Ce dépôt ne contient aucune clé.
+- Seule exception au « tout sur le téléphone » : l'**analyse photo**, quand tu la lances, envoie ses photos à Claude (par l'app Claude, ou par ta clé API si tu as choisi cette option). Ce dépôt ne contient aucune clé.
 
 ## 1. Mettre l'application en ligne (une seule fois, sur le PC)
 
@@ -53,21 +53,19 @@ Safari peut effacer les données d'un site ou d'une app web restée longtemps sa
 - ResellQ affiche un rappel quand ta dernière sauvegarde date de plus de 7 jours (réglable dans ⚙︎ : 3, 7, 14 ou 30 jours).
 - Une sauvegarde, c'est **Envoyer les nouveautés au PC** ou **Sauvegarde complète**, enregistrée hors du téléphone (iCloud Drive, PC, mail).
 
-## 6. Analyse photo en brocante (IA en ligne)
+## 6. Analyse photo en brocante (avec ton abonnement Claude)
 
-Tu prends l'objet en photo, tu tapes le prix demandé, et l'app te donne le verdict : **🟢 ACHETER**, **🟠 NÉGOCIER** ou **🔴 PASSER**, avec le **prix d'achat maximum**, le bénéfice net estimé, le délai de vente et un message de négociation prêt à copier.
+Tu prends l'objet en photo, tu tapes le prix demandé, et tu obtiens le verdict : **🟢 ACHETER**, **🟠 NÉGOCIER** ou **🔴 PASSER**, avec le **prix d'achat maximum**, le bénéfice net, le délai de vente et une phrase de négociation.
 
-**Mise en route (une fois)**
-1. Sur le PC, va sur **console.anthropic.com**, crée un compte, ajoute quelques euros de crédit dans **Billing** (tu peux y fixer une limite), puis **API Keys**, « Create Key ». C'est peut-être la même clé que celle de l'application PC.
-2. Envoie-toi la clé sur l'iPhone (Notes, mail), puis dans ResellQ mobile : ⚙︎, **Analyse photo**, colle la clé, **Enregistrer**, puis **Tester la clé**. Efface ensuite le message qui contenait la clé.
+**Avec l'app Claude (par défaut, sans coût en plus)** : il faut l'app Claude sur l'iPhone, connectée à ton compte.
+1. Bouton **Analyser un objet en photo** (accueil) ou **+**. Jusqu'à 3 photos (vue d'ensemble, étiquette, défaut) et le prix demandé.
+2. **Envoyer à Claude** : le menu Partager s'ouvre, choisis **Claude**. Les photos et la demande (avec tes règles et tes ventes proches) partent dans une nouvelle conversation. La demande est aussi copiée : si Claude ne reprend que les photos, colle-la.
+3. Claude répond. Garde le doigt sur sa réponse, **Copier**.
+4. Reviens dans ResellQ : **Coller la réponse de Claude**. ResellQ lit la dernière ligne « RESELLQ | … » et calcule lui-même le verdict, avec les mêmes règles que l'Analyste du PC (marge nette 30 %, bénéfice 15 €, ROI 25 %, délai 30 jours, modifiables dans ⚙︎). **Je l'achète** pré-remplit l'achat.
 
-**En brocante** : bouton **Analyser un objet en photo** (accueil) ou **+**. Jusqu'à 3 photos (vue d'ensemble, étiquette, défaut), le prix demandé, **Analyser**.
+Les prix de revente sont ceux de Claude : sa réponse dit s'ils viennent de ventes réelles trouvées en ligne ou de ses connaissances. Tu peux les corriger, le verdict se recalcule. Sans réseau, Claude ne répond pas, mais le verdict se calcule si tu saisis toi-même le prix de revente.
 
-- L'IA identifie l'objet et estime les prix de revente ; **le verdict est calculé par l'application**, avec les mêmes règles que l'Analyste du PC (marge nette 30 %, bénéfice 15 €, ROI 25 %, délai 30 jours, modifiables dans ⚙︎).
-- Les prix de l'IA sont des **estimations**, signalées comme telles, sauf quand elle s'appuie sur tes propres ventes proches (envoyées comme repères) ou sur des ventes trouvées en ligne (option « Recherche web »). Tu peux les corriger : le verdict se recalcule aussitôt.
-- **Coût** : affiché avant chaque analyse (≈ 0,06 € avec Opus 5.5, ≈ 0,03 € avec Sonnet, moins de 0,01 € avec Haiku ; ≈ 0,18 € avec la recherche web). **Plafond mensuel** réglable (5 € par défaut) : au-delà, l'app refuse de lancer l'IA. Ce sont des estimations ; ton relevé exact est sur console.anthropic.com.
-- **Sans réseau** : l'IA ne peut pas fonctionner, mais l'app s'ouvre et le verdict se calcule si tu saisis toi-même le prix de revente.
-- **Confidentialité** : ta clé reste dans le stockage du téléphone (pas dans les sauvegardes, pas sur le PC, pas sur GitHub). Les photos sont réduites (1024 px) et envoyées uniquement à `api.anthropic.com`, uniquement quand tu touches « Analyser ».
+**Option avancée : clé API (payante, facturée à part de l'abonnement)**. Dans ⚙︎, Analyse photo, « Option avancée ». Avec une clé Anthropic (console.anthropic.com), le bouton **Analyser avec ma clé API** fait tout dans ResellQ, sans passer par l'app Claude : ≈ 0,06 € l'analyse (Opus 5.5), coût affiché avant chaque analyse et plafond mensuel (5 € par défaut). La clé reste sur le téléphone (pas dans les sauvegardes, pas sur le PC, pas sur GitHub) ; les photos ne partent qu'à `api.anthropic.com`, quand tu touches le bouton.
 
 ## Mises à jour
 
@@ -75,6 +73,6 @@ Quand l'application est modifiée ici, l'iPhone récupère la nouvelle version t
 
 ## Technique
 
-HTML, CSS et JavaScript sans framework ni dépendance. `js/calc.js` reprend les règles de calcul de l'application PC, `js/store.js` stocke les mêmes tables que la base du PC dans IndexedDB et produit des sauvegardes au format du PC, `sw.js` met l'application en cache pour le hors ligne. `js/rules.js` est une copie de l'Analyste du PC (`server/analyst.js`), `js/ai.js` appelle Claude avec le SDK officiel Anthropic (`js/vendor/anthropic-sdk.js`, version 1.14.0 empaquetée, licence Apache 2.0 dans `js/vendor/`).
+HTML, CSS et JavaScript sans framework ni dépendance. `js/calc.js` reprend les règles de calcul de l'application PC, `js/store.js` stocke les mêmes tables que la base du PC dans IndexedDB et produit des sauvegardes au format du PC, `sw.js` met l'application en cache pour le hors ligne. `js/rules.js` est une copie de l'Analyste du PC (`server/analyst.js`), `js/claude-app.js` prépare la demande pour l'app Claude et lit sa réponse, `js/ai.js` appelle Claude (option clé API) avec le SDK officiel Anthropic (`js/vendor/anthropic-sdk.js`, version 1.14.0 empaquetée, licence Apache 2.0 dans `js/vendor/`).
 
 Tests : `node --test test/*.mjs` (règles et IA, sans réseau) et `node test/e2e.cjs` (parcours complet dans Chromium au format iPhone, API simulée ; nécessite Playwright). Police Inter (licence dans `fonts/`).

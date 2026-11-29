@@ -21,6 +21,13 @@ const check = (c, m) => { console.log((c ? 'OK  ' : 'FAIL') + ' ' + m); if (!c) 
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices['iPhone 13'], deviceScaleFactor: 2 });
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+  // Menu Partager de l'iPhone simulé : on garde ce qui serait envoyé à l'app Claude.
+  await ctx.addInitScript(() => {
+    window.__shared = null;
+    navigator.canShare = (d) => !!d;
+    navigator.share = async (d) => { window.__shared = { text: d.text, files: (d.files || []).map((f) => ({ name: f.name, type: f.type, size: f.size })) }; };
+  });
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', (e) => errors.push(e.message)); page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('401')) errors.push(m.text()); });
   let apiReq = null, mode = 'ok';
@@ -39,10 +46,44 @@ const check = (c, m) => { console.log((c ? 'OK  ' : 'FAIL') + ' ' + m); if (!c) 
   await page.screenshot({ path: OUT + '/1-accueil.png' });
   await page.click('.btn.scan');
   await page.waitForSelector('#anCam');
-  check(await page.locator('#anGo').isDisabled(), 'bouton Analyser désactivé sans clé');
+  check(await page.locator('#anGo').count() === 0, 'sans clé API : pas de bouton payant, seulement « Envoyer à Claude »');
   await page.screenshot({ path: OUT + '/2-analyse-vide.png' });
+  // ---- Parcours abonnement Claude (sans clé)
+  const bigPhoto = async () => page.evaluate(() => { const c = document.createElement('canvas'); c.width = 3024; c.height = 4032; const g = c.getContext('2d');
+    for (let i = 0; i < 400; i++) { g.fillStyle = `hsl(${i * 7},60%,50%)`; g.fillRect(Math.random() * 3024, Math.random() * 4032, 300, 300); } return c.toDataURL('image/jpeg', 0.95).split(',')[1]; });
+  await page.evaluate(() => document.getElementById('anCam').click());
+  await page.setInputFiles('#anPhotoInput', { name: 'IMG_0002.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(await bigPhoto(), 'base64') });
+  await page.waitForSelector('.ph img');
+  await page.fill('#anf [name=price]', '12');
+  await page.click('#anClaude');
+  await page.waitForTimeout(400);
+  const shared = await page.evaluate(() => window.__shared);
+  check(shared && shared.files.length === 1 && shared.files[0].type === 'image/jpeg' && shared.files[0].size < 300000, 'Envoyer à Claude : photo réduite partagée');
+  check(shared && /Prix demandé : 12 €/.test(shared.text) && /RESELLQ \|/.test(shared.text), 'Envoyer à Claude : demande avec le prix et la ligne RESELLQ');
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  check(clip === (shared && shared.text), 'demande aussi copiée dans le presse-papiers');
+  await page.screenshot({ path: OUT + '/2b-envoye-a-claude.png' });
+  await page.evaluate((t) => navigator.clipboard.writeText(t), 'Nintendo Game Boy Color, bon état.\n\nVERDICT : 🟢 ACHETER\n\nRESELLQ | produit: Nintendo Game Boy Color | categorie: Jeux vidéo | rapide: 45 | moyen: 60 | patient: 75 | liquidite: eleve | risque: faible | confiance: moyenne');
+  await page.click('#anPaste');
+  await page.waitForSelector('.vbox');
+  check(/ACHETER/.test(await page.textContent('.vlabel')), 'réponse de Claude collée : verdict ACHETER calculé par ResellQ');
+  check((await page.textContent('.ident')).includes('ton abonnement'), 'origine « ton abonnement » affichée');
+  await page.screenshot({ path: OUT + '/2c-reponse-claude.png', fullPage: true });
+  await page.click('#anNew');
+  // Collage refusé ou vide : zone de texte de secours
+  await page.fill('#anf [name=price]', '8');
+  await page.evaluate(() => navigator.clipboard.writeText('rien'));
+  await page.click('#anPaste');
+  await page.waitForSelector('#pasteTxt');
+  await page.fill('#pasteTxt', 'RESELLQ | produit: Lampe Pixar | categorie: Déco | rapide: 20 | moyen: 30 | patient: 40 | liquidite: moyen | risque: faible | confiance: faible');
+  await page.click('#pasteGo');
+  await page.waitForSelector('.vbox');
+  check((await page.textContent('.ident')).includes('Lampe Pixar'), 'collage manuel de secours lu');
+  await page.click('#anNew');
   // Réglages : clé
   await page.goto('http://localhost:8765/resellq-mobile/#/reglages');
+  check((await page.textContent('#aiCard')).includes('ton abonnement'), 'réglages : l\'abonnement Claude est la voie par défaut, la clé API en option');
+  await page.click('#aiCard details summary');
   await page.fill('#aiKey', 'sk-ant-api03-TESTKEY_abcdefghijklmnopqrstuvwxyz');
   await page.click('#aiSave');
   await page.waitForSelector('#aiTest');
