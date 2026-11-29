@@ -1,6 +1,7 @@
-// Service worker : l'application fonctionne sans réseau. Les données, elles, ne quittent jamais le téléphone.
-const CACHE = 'resellq-1.0.0';
-const FILES = ['./', 'index.html', 'manifest.webmanifest', 'css/app.css', 'js/app.js', 'js/store.js', 'js/calc.js',
+// Service worker : l'application fonctionne sans réseau. Les données restent sur le téléphone ;
+// seule l'analyse photo, quand tu la lances, envoie ses photos à api.anthropic.com (autre origine, jamais mise en cache ici).
+const CACHE = 'resellq-1.1.0';
+const FILES = ['./', 'index.html', 'manifest.webmanifest', 'css/app.css', 'js/app.js', 'js/store.js', 'js/calc.js', 'js/rules.js', 'js/ai.js', 'js/vendor/anthropic-sdk.js',
   'fonts/inter-latin-wght-normal.woff2', 'fonts/inter-latin-ext-wght-normal.woff2',
   'icons/logo-mark.png', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon.png'];
 
