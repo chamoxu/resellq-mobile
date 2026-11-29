@@ -3,8 +3,9 @@ import * as calc from './calc.js';
 import * as S from './store.js';
 import * as A from './rules.js';
 import * as AI from './ai.js';
+import * as CA from './claude-app.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -250,7 +251,7 @@ const VERDICT = {
   acheter: { label: 'ACHETER', emoji: '🟢', cls: 'ok' }, negocier: { label: 'NÉGOCIER', emoji: '🟠', cls: 'warn' }, passer: { label: 'PASSER', emoji: '🔴', cls: 'bad' },
 };
 const CONF = { haute: 'Confiance haute', moyenne: 'Confiance moyenne', faible: 'Confiance faible' };
-const newAnalysis = () => ({ photos: [], price: '', source: 'brocante', sellPlatform: 'vinted', note: '', ai: null, low: '', avg: '', high: '', edited: false, busy: false, started: 0, error: '', cost: null, past: 0 });
+const newAnalysis = () => ({ photos: [], price: '', source: 'brocante', sellPlatform: 'vinted', note: '', ai: null, low: '', avg: '', high: '', edited: false, busy: false, started: 0, error: '', cost: null, past: 0, sent: false, paste: false });
 let an = newAnalysis();
 let anAbort = null;
 
@@ -349,7 +350,8 @@ function verdictHtml(r) {
     const parts = [];
     if (an.past) parts.push(`${an.past} de tes ventes proches`);
     if (soldWeb) parts.push(`${soldWeb} vente${soldWeb > 1 ? 's' : ''} trouvée${soldWeb > 1 ? 's' : ''} en ligne`);
-    basis = parts.length ? `Estimation IA appuyée sur ${parts.join(' et ')}.` : 'Estimation IA, sans vente réelle comparée : vérifie les « vendus » sur Vinted avant un gros achat.';
+    basis = ai.via === 'abonnement' ? 'Prix donnés par Claude : vois dans sa réponse s\'ils viennent de ventes réelles ou de ses connaissances.'
+      : parts.length ? `Estimation IA appuyée sur ${parts.join(' et ')}.` : 'Estimation IA, sans vente réelle comparée : vérifie les « vendus » sur Vinted avant un gros achat.';
   }
   const row = (label, s) => (s ? `<tr><td>${label}</td><td>${eur(s.resale)}</td><td class="${cls(s.profit)}">${eur(s.profit)}</td><td>${pct(s.margin)}</td><td>${pct(s.roi)}</td></tr>` : '');
   return `<div class="vbox ${v.cls}">
@@ -367,6 +369,52 @@ function verdictHtml(r) {
     <details class="more"><summary>Questions à poser au vendeur</summary><ul class="small">${[...new Set([...(ai ? ai.questions : []), ...r.questions])].slice(0, 6).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>`;
 }
 
+/** Envoie photos + demande à l'app Claude par le menu Partager (texte aussi copié, au cas où Claude ne le reprend pas). */
+async function sendToClaude() {
+  if (!an.photos.length && !an.note.trim()) return toast('Prends au moins une photo', false);
+  const fees = S.feeRule(an.sellPlatform);
+  const past = AI.pastSales(S.db.sales, S.db.items, an.note);
+  const text = CA.buildPrompt({ price: amount(an.price), place: (S.PURCHASE_SOURCES[an.source] || 'brocante').toLowerCase(), note: an.note,
+    sellPlatform: S.PLATFORMS[an.sellPlatform], fees, packaging: S.setting('default_packaging'), rules: dealRules(), past: past.text, photos: an.photos.length });
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+  const files = CA.photoFiles(an.photos);
+  try {
+    if (navigator.canShare && navigator.canShare({ files, text })) await navigator.share({ files, text });
+    else if (navigator.share && !files.length) await navigator.share({ text });
+    else { window.open('https://claude.ai/new', '_blank'); toast(copied ? 'Demande copiée : colle-la dans Claude avec tes photos' : 'Partage indisponible', copied); }
+    an.sent = true;
+  } catch (e) {
+    if (e && e.name === 'AbortError') return; // menu Partager fermé sans choisir
+    toast(copied ? 'Demande copiée : colle-la dans Claude' : 'Partage impossible', copied);
+    an.sent = true;
+  }
+  if (current === 'analyse') render();
+}
+
+async function pasteFromClaude() {
+  let txt = '';
+  try { txt = await navigator.clipboard.readText(); } catch {}
+  if (txt && readClaudeReply(txt, true)) return;
+  an.paste = true; render();
+  setTimeout(() => $('#pasteTxt')?.focus(), 100);
+}
+
+/** Lit la réponse de Claude (ligne « RESELLQ | … ») et remplit les prix de revente : le verdict se calcule ici. */
+function readClaudeReply(txt, quiet = false) {
+  const res = CA.parseReply(txt);
+  if (!res) {
+    if (!quiet) toast('Ligne « RESELLQ » introuvable : copie toute la réponse de Claude', false);
+    return false;
+  }
+  an.ai = res; an.cost = null; an.past = 0; an.error = ''; an.paste = false;
+  an.low = res.low ?? ''; an.avg = res.avg ?? ''; an.high = res.high ?? ''; an.edited = false;
+  render();
+  requestAnimationFrame(() => $('.ident')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  toast('Réponse de Claude lue');
+  return true;
+}
+
 function analyse(main) {
   const cfg = aiConfig();
   const est = AI.estimate(cfg.model, { images: Math.max(1, an.photos.length), web: cfg.web, chars: an.note.length + 300 });
@@ -374,38 +422,43 @@ function analyse(main) {
   const r = computeVerdict();
   const ai = an.ai;
   let html = '';
-  if (!cfg.key) {
-    html += `<div class="banner info">${icon('info')}<div><b>L'IA a besoin de ta clé API</b>Ajoute ta clé Anthropic dans ⚙︎, « Analyse photo ». Sans clé, tu peux quand même saisir le prix de revente : le verdict se calcule sur le téléphone.
-      <div><a class="btn sm primary" href="#/reglages">Ajouter ma clé</a></div></div></div>`;
-  }
   html += `<div class="photos">${an.photos.map((p, i) => `<div class="ph"><img src="${p}" alt="Photo ${i + 1}"><button class="icon-btn" data-rm="${i}" aria-label="Retirer la photo">${icon('close')}</button></div>`).join('')}
     ${an.photos.length < AI.MAX_IMAGES ? `<button class="ph add" id="anCam" type="button">${icon('camera')}<span>${an.photos.length ? 'Autre photo' : 'Prendre une photo'}</span></button>` : ''}</div>
     ${an.photos.length < AI.MAX_IMAGES ? `<p class="small" style="margin:-4px 2px 12px"><button class="linkbtn" id="anLib" type="button">Choisir dans mes photos</button> · ${AI.MAX_IMAGES} max : vue d'ensemble, étiquette, défaut</p>` : ''}
     <form id="anf" autocomplete="off">
     ${field('Prix demandé', money('price', an.price))}
     ${field('Acheté où ?', choices('source', S.PURCHASE_SOURCES, an.source))}
-    <details class="more"${an.note || an.sellPlatform !== 'vinted' ? ' open' : ''}><summary>Note pour l'IA, plateforme de revente</summary>
+    <details class="more"${an.note || an.sellPlatform !== 'vinted' ? ' open' : ''}><summary>Note pour Claude, plateforme de revente</summary>
       ${field('Ce que tu sais (facultatif)', `<textarea name="note" rows="2" placeholder="Marque, taille, ça fonctionne, défaut vu…">${esc(an.note)}</textarea>`)}
       ${field('Revendre sur', seg('sellPlatform', S.PLATFORMS, an.sellPlatform))}</details>
     </form>`;
   if (an.busy) {
     html += `<div class="aibusy"><span class="spin"></span><div><b>Analyse en cours… <span id="anTimer">0 s</span></b><span class="muted small">Souvent 15 à 40 s${cfg.web ? ', plus avec la recherche web' : ''}.</span></div><button class="btn sm ghost" id="anStop">Annuler</button></div>`;
   } else {
-    html += `<button class="btn primary block" id="anGo" ${!online || !cfg.key ? 'disabled' : ''}>${icon('spark')}Analyser · ≈ ${eurc(est.eur)}</button>
-      <p class="muted small" style="text-align:center;margin:8px 0 14px">${online ? `${esc(AI.MODELS[cfg.model].label.split(' ·')[0])}${cfg.web ? ' + web' : ''} · ce mois ${eurc(cfg.usage.eur)}${cfg.budget > 0 ? ' / ' + eur(cfg.budget) : ''}` : '<span class="warn">Hors ligne : l\'IA a besoin d\'internet. Saisis le prix de revente ci-dessous, le verdict se calcule sans réseau.</span>'}</p>`;
+    // Par défaut : l'app Claude et ton abonnement (aucun coût en plus). La clé API n'est qu'une option avancée.
+    html += `<button class="btn block${an.sent ? '' : ' primary'}" id="anClaude" type="button">${icon('share')}${an.sent ? 'Renvoyer à Claude' : 'Envoyer à Claude'}</button>
+      <p class="muted small" style="text-align:center;margin:8px 0 10px">${an.sent
+        ? 'Dans Claude, garde le doigt sur sa réponse, <b>Copier</b>, puis reviens ici :'
+        : 'Ouvre le menu Partager : choisis <b>Claude</b>. Ça passe par ton abonnement, sans coût en plus.'}</p>
+      <button class="btn block${an.sent ? ' primary' : ''}" id="anPaste" type="button">${icon('download')}Coller la réponse de Claude</button>
+      ${an.paste ? `<div id="pasteBox" style="margin-top:10px">${field('Colle ici la réponse de Claude', '<textarea id="pasteTxt" rows="4" placeholder="Garde le doigt ici, puis Coller"></textarea>')}<button class="btn sm primary" id="pasteGo" type="button">Lire la réponse</button></div>` : ''}
+      ${cfg.key ? `<button class="btn block ghost" id="anGo" style="margin-top:10px" ${!online ? 'disabled' : ''}>${icon('spark')}Analyser avec ma clé API · ≈ ${eurc(est.eur)}</button>
+      <p class="muted small" style="text-align:center;margin:6px 0 0">${esc(AI.MODELS[cfg.model].label.split(' ·')[0])}${cfg.web ? ' + web' : ''} · ce mois ${eurc(cfg.usage.eur)}${cfg.budget > 0 ? ' / ' + eur(cfg.budget) : ''}</p>` : ''}
+      ${!online ? '<p class="small warn" style="margin:10px 2px 0">Hors ligne : Claude a besoin d\'internet. Tu peux saisir le prix de revente ci-dessous, le verdict se calcule sans réseau.</p>' : ''}
+      <div style="height:14px"></div>`;
   }
   if (an.error) html += `<div class="banner">${icon('alert')}<div><b>L'analyse n'a pas abouti</b>${esc(an.error)}</div></div>`;
   if (ai) {
     const p = ai.product;
     const details = [p.reference, p.size, p.color, p.year].filter(Boolean).join(' · ');
-    html += `<div class="card ident"><div class="muted small">Identifié par l'IA <span class="pill ${ai.confidence === 'haute' ? 'ok' : ai.confidence === 'moyenne' ? 'info' : 'warn'}">${CONF[ai.confidence]}</span></div>
+    html += `<div class="card ident"><div class="muted small">${ai.via === 'abonnement' ? 'Réponse de Claude (ton abonnement)' : 'Identifié par l\'IA'} <span class="pill ${ai.confidence === 'haute' ? 'ok' : ai.confidence === 'moyenne' ? 'info' : 'warn'}">${CONF[ai.confidence]}</span></div>
       <div class="pname">${esc(productName(p) || 'Objet non identifié')}</div>${details ? `<div class="muted small">${esc(details)}</div>` : ''}
       ${ai.observations ? `<p class="small" style="margin:8px 0 0">${esc(ai.observations)}</p>` : ''}
       ${an.cost ? `<p class="muted small" style="margin:8px 0 0">Coût de cette analyse : ${eurc(an.cost.eur)}${an.cost.searches ? `, ${an.cost.searches} recherche${an.cost.searches > 1 ? 's' : ''} web` : ''}.</p>` : ''}</div>`;
   }
   // Le verdict d'abord (lisible d'un coup d'œil), puis les prix de revente, modifiables : le verdict se recalcule sur le téléphone.
   html += `<div id="anRes">${verdictHtml(r)}</div>
-    <div class="section-title"><span>Prix de revente ${ai && !an.edited ? '<span class="pill info">estimation IA</span>' : ''}</span>${ai && ai.bonus ? `<span class="muted small" style="text-transform:none;letter-spacing:0;font-weight:400;white-space:nowrap">${esc(ai.level)} +${Math.round(ai.bonus * 100)} %</span>` : ''}</div>
+    <div class="section-title"><span>Prix de revente ${ai && !an.edited ? `<span class="pill info">${ai.via === 'abonnement' ? 'Claude' : 'estimation IA'}</span>` : ''}</span>${ai && ai.bonus ? `<span class="muted small" style="text-transform:none;letter-spacing:0;font-weight:400;white-space:nowrap">${esc(ai.level)} +${Math.round(ai.bonus * 100)} %</span>` : ''}</div>
     <form id="anp" autocomplete="off"><div class="grid3">${field('Vente rapide', money('low', an.low))}${field('Moyen', money('avg', an.avg))}${field('Patient', money('high', an.high))}</div></form>
     <p class="muted small" style="margin:-4px 2px 12px">${ai ? 'Corrige-les si tu connais la cote : le verdict se recalcule.' : 'Remplis par l\'IA, ou à saisir toi-même si tu connais la cote (marche hors ligne).'}</p>`;
   if (r.complete || ai) {
@@ -433,6 +486,9 @@ function analyse(main) {
   };
   bindResult();
   $('#anGo', main)?.addEventListener('click', runAi);
+  $('#anClaude', main)?.addEventListener('click', sendToClaude);
+  $('#anPaste', main)?.addEventListener('click', pasteFromClaude);
+  $('#pasteGo', main)?.addEventListener('click', () => readClaudeReply($('#pasteTxt', main).value));
   $('#anStop', main)?.addEventListener('click', () => anAbort && anAbort.abort());
   $('#anNew', main)?.addEventListener('click', () => { an = { ...newAnalysis(), source: an.source, sellPlatform: an.sellPlatform }; render(); });
   $('#anBuy', main)?.addEventListener('click', () => {
@@ -560,7 +616,7 @@ function reglages(main) {
     <div class="card">${field('Me rappeler de sauvegarder', `<select id="rem">${[3, 7, 14, 30].map((d) => `<option value="${d}" ${d === bs.every ? 'selected' : ''}>tous les ${d} jours</option>`).join('')}</select>`)}
       <p class="muted small" id="persist" style="margin:0"></p></div>
 
-    <div class="section-title" id="ia"><span>Analyse photo (IA en ligne)</span></div>
+    <div class="section-title" id="ia"><span>Analyse photo</span></div>
     <div class="card" id="aiCard">${aiSettingsHtml()}</div>
 
     <form id="sf" autocomplete="off">
@@ -637,6 +693,12 @@ function reglages(main) {
 
 function aiSettingsHtml() {
   const cfg = aiConfig();
+  const intro = `<p class="small" style="margin:0 0 12px">L'analyse photo passe par <b>l'app Claude et ton abonnement</b> : bouton « Envoyer à Claude », puis « Coller la réponse de Claude ». Aucun réglage, aucun coût en plus.</p>`;
+  if (!cfg.key) return intro + `<details class="more" style="margin-bottom:0"><summary>Option avancée : clé API (payante, facturée à part)</summary>${aiKeyHtml(cfg)}</details>`;
+  return intro + `<p class="muted small" style="margin:0 0 8px">Option avancée active : clé API Anthropic (facturée à part de ton abonnement).</p>` + aiKeyHtml(cfg);
+}
+
+function aiKeyHtml(cfg) {
   const keyPart = cfg.key
     ? `<div class="kv"><span>Clé API</span><span>${esc(AI.maskKey(cfg.key))}</span></div>
        <div class="actions" style="margin:10px 0 12px"><button class="btn sm" id="aiTest" type="button">Tester la clé</button><button class="btn sm danger" id="aiDel" type="button">Supprimer la clé</button></div>`
