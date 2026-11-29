@@ -1,8 +1,10 @@
 // ResellQ mobile : interface (pages, feuilles, formulaires).
 import * as calc from './calc.js';
 import * as S from './store.js';
+import * as A from './rules.js';
+import * as AI from './ai.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,6 +38,8 @@ const I = {
   download: '<path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 19h14"/>',
   truck: '<path d="M3 6h11v10H3zM14 9h4l3 3v4h-7"/><circle cx="7" cy="17.5" r="1.6"/><circle cx="17" cy="17.5" r="1.6"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
+  camera: '<path d="M4 8.5a1.5 1.5 0 0 1 1.5-1.5h2.2l1.5-2h5.6l1.5 2h2.2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.5"/>',
+  spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
   sync: '<path d="M20 11a8 8 0 0 0-14.3-4.3L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 4.3L20 15M20 20v-5h-5"/>',
 };
 const icon = (n, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${I[n]}</svg>`;
@@ -173,8 +177,8 @@ function importBackup() {
 }
 
 // ---------------------------------------------------------------- Pages
-const routes = { '': home, stock, ventes, calcul, reglages };
-const TITLES = { stock: 'Stock', ventes: 'Ventes', calcul: 'Calculateur', reglages: 'Sauvegarde et réglages' };
+const routes = { '': home, stock, ventes, calcul, reglages, analyse };
+const TITLES = { analyse: 'Analyse photo', stock: 'Stock', ventes: 'Ventes', calcul: 'Calculateur', reglages: 'Sauvegarde et réglages' };
 let current = '';
 
 export function render() {
@@ -187,7 +191,7 @@ export function render() {
   const bs = backupState();
   const top = page === ''
     ? `<img src="icons/logo-mark.png" alt=""><h1><span class="brand-name">resell<b>q</b></span></h1>`
-    : (page === 'reglages' ? `<a class="icon-btn" href="#/" aria-label="Retour">${icon('back')}</a>` : '') + `<h1>${TITLES[page]}</h1>`;
+    : (page === 'reglages' || page === 'analyse' ? `<a class="icon-btn" href="#/" aria-label="Retour">${icon('back')}</a>` : '') + `<h1>${TITLES[page]}</h1>`;
   $('#top').innerHTML = `${top}<a class="icon-btn" href="#/reglages" aria-label="Sauvegarde et réglages">${icon('gear')}${bs.stale || bs.pending ? '<span class="badge"></span>' : ''}</a>`;
   const main = $('#main');
   main.innerHTML = '';
@@ -215,6 +219,7 @@ function home(main) {
     <div><span class="big ${real < 0 ? 'neg' : ''}">${eur0(real)}</span> <span class="of">/ ${eur0(st.goal)}</span></div>
     <div class="bar"><i class="est" style="width:${Math.max(0, Math.min(100, est / st.goal * 100))}%"></i><i style="width:${Math.max(0, Math.min(100, real / st.goal * 100))}%"></i></div>
     <div class="legend"><span>Estimé <b>${eur0(est)}</b></span><span>Reste <b>${eur0(Math.max(0, st.goal - real))}</b></span></div></div>`;
+  html += `<a class="btn primary block scan" href="#/analyse">${icon('camera')}Analyser un objet en photo</a>`;
   html += `<div class="quick">
     <button data-act="buy">${icon('cart')}Achat</button>
     <button data-act="sell">${icon('tag')}Vente</button>
@@ -238,6 +243,203 @@ function home(main) {
   bindSaleRows(main);
   $$('[data-act]', main).forEach((b) => b.addEventListener('click', () => ({ buy: purchaseSheet, sell: () => saleSheet(), calc: () => { location.hash = '#/calcul'; } })[b.dataset.act]()));
   $('#demo', main)?.addEventListener('click', async () => { await S.loadDemo(); toast('Exemple chargé (effaçable dans ⚙︎)'); render(); });
+}
+
+// ----- Analyse photo (IA en ligne + règles de verdict du PC)
+const VERDICT = {
+  acheter: { label: 'ACHETER', emoji: '🟢', cls: 'ok' }, negocier: { label: 'NÉGOCIER', emoji: '🟠', cls: 'warn' }, passer: { label: 'PASSER', emoji: '🔴', cls: 'bad' },
+};
+const CONF = { haute: 'Confiance haute', moyenne: 'Confiance moyenne', faible: 'Confiance faible' };
+const newAnalysis = () => ({ photos: [], price: '', source: 'brocante', sellPlatform: 'vinted', note: '', ai: null, low: '', avg: '', high: '', edited: false, busy: false, started: 0, error: '', cost: null, past: 0 });
+let an = newAnalysis();
+let anAbort = null;
+
+/** Réglages de l'IA : sur ce téléphone uniquement (stockage « meta », jamais dans les sauvegardes ni sur le PC). */
+export function aiConfig() {
+  const m = S.db.meta;
+  const budget = Number(m.ai_budget);
+  return { key: m.ai_key || '', model: AI.modelOf(m.ai_model), web: m.ai_web === true, budget: Number.isFinite(budget) && m.ai_budget !== undefined ? budget : AI.DEFAULT_BUDGET, usage: AI.usageOf(m.ai_usage) };
+}
+const eurc = (x) => (!x ? '0 €' : x < 0.995 ? x.toFixed(x < 0.1 ? 3 : 2).replace('.', ',') + ' €' : eur(x));
+const dealRules = () => {
+  const n = (k) => Number(String(S.setting(k) ?? '').replace(',', '.'));
+  return { targetMargin: n('deal_min_margin') / 100, minProfit: n('deal_min_profit'), minRoi: n('deal_min_roi') / 100, maxDays: n('deal_max_days') };
+};
+
+/** Le verdict, recalculé à chaque changement (fonctionne hors ligne). */
+function computeVerdict() {
+  const ai = an.ai;
+  const days = ai && ai.product.category ? AI.categoryDays(S.db.sales, S.db.items, ai.product.category) : null;
+  const r = A.analyzeListing({
+    price: amount(an.price), shipping: 0, protection: '', buyPlatform: an.source === 'vinted' ? 'vinted' : an.source,
+    low: amount(an.low), avg: amount(an.avg), high: amount(an.high), sellFeeRule: S.feeRule(an.sellPlatform),
+    packaging: S.setting('default_packaging'), liquidity: ai ? ai.liquidity : '', defects: ai ? ai.defects : [], redFlags: ai ? ai.redFlags : [],
+    risk: ai ? ai.risk : '', rules: dealRules(), days,
+  });
+  const p = ai ? ai.product : {};
+  return { ...r, ...A.narrative(r, { category: p.category, brand: p.brand, model: p.model, title: an.note }) };
+}
+
+const productName = (p) => [p.brand, p.model].filter(Boolean).join(' ') || p.category || '';
+
+function photoInput() {
+  let inp = document.getElementById('anPhotoInput');
+  if (!inp) {
+    // Champ fichier hors de la page : il survit au retour de l'appareil photo (la page peut être redessinée entre-temps).
+    inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'anPhotoInput'; inp.hidden = true;
+    document.body.appendChild(inp);
+    inp.addEventListener('change', async () => {
+      const files = [...inp.files].slice(0, AI.MAX_IMAGES - an.photos.length);
+      inp.value = '';
+      for (const f of files) {
+        try { an.photos.push(await AI.shrinkPhoto(f)); } catch (e) { toast(e.message, false); }
+      }
+      if (current === 'analyse') render();
+    });
+  }
+  return inp;
+}
+function pickPhoto(camera) {
+  if (an.photos.length >= AI.MAX_IMAGES) return toast(`${AI.MAX_IMAGES} photos maximum`, false);
+  const inp = photoInput();
+  if (camera) inp.setAttribute('capture', 'environment'); else inp.removeAttribute('capture');
+  inp.multiple = !camera;
+  inp.click();
+}
+
+async function runAi() {
+  const cfg = aiConfig();
+  if (!cfg.key) { location.hash = '#/reglages'; return toast('Ajoute d\'abord ta clé API (Analyse photo)', false); }
+  if (!navigator.onLine) return toast('Pas de réseau : saisis le prix de revente toi-même', false);
+  if (!an.photos.length) return toast('Prends au moins une photo', false);
+  if (cfg.budget > 0 && cfg.usage.eur >= cfg.budget) return toast(`Plafond du mois atteint (${eur(cfg.budget)}). Modifiable dans ⚙︎.`, false);
+  const past = AI.pastSales(S.db.sales, S.db.items, an.note);
+  an.busy = true; an.started = Date.now(); an.error = ''; anAbort = new AbortController();
+  render();
+  const tick = setInterval(() => { const t = $('#anTimer'); if (t) t.textContent = Math.round((Date.now() - an.started) / 1000) + ' s'; }, 1000);
+  try {
+    const out = await AI.analyze({ key: cfg.key, model: cfg.model, web: cfg.web, images: an.photos, price: amount(an.price), note: an.note,
+      platform: S.PURCHASE_SOURCES[an.source], level: S.setting('seller_level'), past: past.text, signal: anAbort.signal });
+    an.ai = out.result; an.cost = out.cost; an.past = past.count; an.model = out.model;
+    an.low = out.result.low ?? ''; an.avg = out.result.avg ?? ''; an.high = out.result.high ?? ''; an.edited = false;
+    await S.setMeta('ai_usage', AI.addUsage(S.db.meta.ai_usage, out.cost.eur));
+  } catch (e) {
+    if (e.cost) await S.setMeta('ai_usage', AI.addUsage(S.db.meta.ai_usage, e.cost.eur));
+    an.error = e.code === 'abort' ? '' : e.message;
+    if (e.code === 'abort') toast('Analyse annulée');
+  } finally {
+    clearInterval(tick); an.busy = false; anAbort = null;
+    if (current === 'analyse') {
+      render();
+      // Le résultat arrive sous les photos : on l'amène à l'écran.
+      if (an.ai && !an.error) requestAnimationFrame(() => $('.ident')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
+  }
+}
+
+function verdictHtml(r) {
+  if (!r.complete) return '';
+  const v = VERDICT[r.verdict];
+  const ai = an.ai;
+  const soldWeb = ai ? ai.sources.filter((s) => s.kind === 'sold').length : 0;
+  let basis;
+  if (an.edited || !ai) basis = 'Prix de revente saisis par toi.';
+  else {
+    const parts = [];
+    if (an.past) parts.push(`${an.past} de tes ventes proches`);
+    if (soldWeb) parts.push(`${soldWeb} vente${soldWeb > 1 ? 's' : ''} trouvée${soldWeb > 1 ? 's' : ''} en ligne`);
+    basis = parts.length ? `Estimation IA appuyée sur ${parts.join(' et ')}.` : 'Estimation IA, sans vente réelle comparée : vérifie les « vendus » sur Vinted avant un gros achat.';
+  }
+  const row = (label, s) => (s ? `<tr><td>${label}</td><td>${eur(s.resale)}</td><td class="${cls(s.profit)}">${eur(s.profit)}</td><td>${pct(s.margin)}</td><td>${pct(s.roi)}</td></tr>` : '');
+  return `<div class="vbox ${v.cls}">
+      <div class="vtop"><span class="vlabel">${v.emoji} ${v.label}</span><span class="vscore">${String(r.score).replace('.', ',')}<small>/10</small></span></div>
+      <p class="vreason">${esc(r.reason)}</p>
+      <div class="stats"><div><span>Achat max</span><b class="pos">${eur(r.maxPrice)}</b></div><div><span>Bénéfice net</span><b class="${cls(r.realistic.profit)}">${eur(r.realistic.profit)}</b></div><div><span>Délai</span><b>${esc(r.days)}</b></div></div>
+    </div>
+    <p class="muted small" style="margin:-4px 2px 10px">Achat max = prix à payer au plus pour ≥ ${Math.round(r.rules.targetMargin * 100)} % de marge nette, ${r.rules.minProfit} € de bénéfice et ${Math.round(r.rules.minRoi * 100)} % de ROI. ${esc(basis)}</p>
+    <div class="card"><table class="scen"><thead><tr><th></th><th>Revente</th><th>Bénéfice</th><th>Marge</th><th>ROI</th></tr></thead><tbody>
+      ${row('Prudent', r.prudent)}${row('Réaliste', r.realistic)}${row('Haut', r.optimistic)}</tbody></table>
+      <p class="muted small" style="margin:8px 0 0">Coût total : ${eur(r.invested)} investi${r.protection ? ` (dont protection acheteur ${eur(r.protection)}${r.protectionEstimated ? ', estimée' : ''})` : ''} + frais de vente. Score : ${r.breakdown.map((b) => `${esc(b.label)} ${String(b.pts).replace('.', ',')}/${b.max}`).join(' · ')}</p></div>
+    ${r.message ? `<div class="card"><h2>Message de négociation</h2><p class="small" id="negoMsg" style="margin:0 0 10px">${esc(r.message)}</p><button class="btn sm" id="copyNego">Copier</button></div>` : ''}
+    ${r.warnings.length || (ai && ai.warnings.length) ? `<div class="card"><h2>Points de vigilance</h2><ul class="small warnlist">${[...(ai ? ai.warnings : []), ...r.warnings].slice(0, 8).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+    ${r.strengths.length || (ai && ai.strengths.length) ? `<details class="more"><summary>Points forts</summary><ul class="small">${[...(ai ? ai.strengths : []), ...r.strengths].slice(0, 6).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}
+    <details class="more"><summary>Questions à poser au vendeur</summary><ul class="small">${[...new Set([...(ai ? ai.questions : []), ...r.questions])].slice(0, 6).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>`;
+}
+
+function analyse(main) {
+  const cfg = aiConfig();
+  const est = AI.estimate(cfg.model, { images: Math.max(1, an.photos.length), web: cfg.web, chars: an.note.length + 300 });
+  const online = navigator.onLine;
+  const r = computeVerdict();
+  const ai = an.ai;
+  let html = '';
+  if (!cfg.key) {
+    html += `<div class="banner info">${icon('info')}<div><b>L'IA a besoin de ta clé API</b>Ajoute ta clé Anthropic dans ⚙︎, « Analyse photo ». Sans clé, tu peux quand même saisir le prix de revente : le verdict se calcule sur le téléphone.
+      <div><a class="btn sm primary" href="#/reglages">Ajouter ma clé</a></div></div></div>`;
+  }
+  html += `<div class="photos">${an.photos.map((p, i) => `<div class="ph"><img src="${p}" alt="Photo ${i + 1}"><button class="icon-btn" data-rm="${i}" aria-label="Retirer la photo">${icon('close')}</button></div>`).join('')}
+    ${an.photos.length < AI.MAX_IMAGES ? `<button class="ph add" id="anCam" type="button">${icon('camera')}<span>${an.photos.length ? 'Autre photo' : 'Prendre une photo'}</span></button>` : ''}</div>
+    ${an.photos.length < AI.MAX_IMAGES ? `<p class="small" style="margin:-4px 2px 12px"><button class="linkbtn" id="anLib" type="button">Choisir dans mes photos</button> · ${AI.MAX_IMAGES} max : vue d'ensemble, étiquette, défaut</p>` : ''}
+    <form id="anf" autocomplete="off">
+    ${field('Prix demandé', money('price', an.price))}
+    ${field('Acheté où ?', choices('source', S.PURCHASE_SOURCES, an.source))}
+    <details class="more"${an.note || an.sellPlatform !== 'vinted' ? ' open' : ''}><summary>Note pour l'IA, plateforme de revente</summary>
+      ${field('Ce que tu sais (facultatif)', `<textarea name="note" rows="2" placeholder="Marque, taille, ça fonctionne, défaut vu…">${esc(an.note)}</textarea>`)}
+      ${field('Revendre sur', seg('sellPlatform', S.PLATFORMS, an.sellPlatform))}</details>
+    </form>`;
+  if (an.busy) {
+    html += `<div class="aibusy"><span class="spin"></span><div><b>Analyse en cours… <span id="anTimer">0 s</span></b><span class="muted small">Souvent 15 à 40 s${cfg.web ? ', plus avec la recherche web' : ''}.</span></div><button class="btn sm ghost" id="anStop">Annuler</button></div>`;
+  } else {
+    html += `<button class="btn primary block" id="anGo" ${!online || !cfg.key ? 'disabled' : ''}>${icon('spark')}Analyser · ≈ ${eurc(est.eur)}</button>
+      <p class="muted small" style="text-align:center;margin:8px 0 14px">${online ? `${esc(AI.MODELS[cfg.model].label.split(' ·')[0])}${cfg.web ? ' + web' : ''} · ce mois ${eurc(cfg.usage.eur)}${cfg.budget > 0 ? ' / ' + eur(cfg.budget) : ''}` : '<span class="warn">Hors ligne : l\'IA a besoin d\'internet. Saisis le prix de revente ci-dessous, le verdict se calcule sans réseau.</span>'}</p>`;
+  }
+  if (an.error) html += `<div class="banner">${icon('alert')}<div><b>L'analyse n'a pas abouti</b>${esc(an.error)}</div></div>`;
+  if (ai) {
+    const p = ai.product;
+    const details = [p.reference, p.size, p.color, p.year].filter(Boolean).join(' · ');
+    html += `<div class="card ident"><div class="muted small">Identifié par l'IA <span class="pill ${ai.confidence === 'haute' ? 'ok' : ai.confidence === 'moyenne' ? 'info' : 'warn'}">${CONF[ai.confidence]}</span></div>
+      <div class="pname">${esc(productName(p) || 'Objet non identifié')}</div>${details ? `<div class="muted small">${esc(details)}</div>` : ''}
+      ${ai.observations ? `<p class="small" style="margin:8px 0 0">${esc(ai.observations)}</p>` : ''}
+      ${an.cost ? `<p class="muted small" style="margin:8px 0 0">Coût de cette analyse : ${eurc(an.cost.eur)}${an.cost.searches ? `, ${an.cost.searches} recherche${an.cost.searches > 1 ? 's' : ''} web` : ''}.</p>` : ''}</div>`;
+  }
+  // Le verdict d'abord (lisible d'un coup d'œil), puis les prix de revente, modifiables : le verdict se recalcule sur le téléphone.
+  html += `<div id="anRes">${verdictHtml(r)}</div>
+    <div class="section-title"><span>Prix de revente ${ai && !an.edited ? '<span class="pill info">estimation IA</span>' : ''}</span>${ai && ai.bonus ? `<span class="muted small" style="text-transform:none;letter-spacing:0;font-weight:400;white-space:nowrap">${esc(ai.level)} +${Math.round(ai.bonus * 100)} %</span>` : ''}</div>
+    <form id="anp" autocomplete="off"><div class="grid3">${field('Vente rapide', money('low', an.low))}${field('Moyen', money('avg', an.avg))}${field('Patient', money('high', an.high))}</div></form>
+    <p class="muted small" style="margin:-4px 2px 12px">${ai ? 'Corrige-les si tu connais la cote : le verdict se recalcule.' : 'Remplis par l\'IA, ou à saisir toi-même si tu connais la cote (marche hors ligne).'}</p>`;
+  if (r.complete || ai) {
+    html += `<div class="actions" style="margin-top:6px"><button class="btn ghost" id="anNew">Nouvelle analyse</button><button class="btn primary" id="anBuy">${icon('cart')}Je l'achète</button></div>`;
+  }
+  main.innerHTML = html;
+
+  $('#anCam', main)?.addEventListener('click', () => pickPhoto(true));
+  $('#anLib', main)?.addEventListener('click', () => pickPhoto(false));
+  $$('[data-rm]', main).forEach((b) => b.addEventListener('click', () => { an.photos.splice(+b.dataset.rm, 1); render(); }));
+  const f = $('#anf', main);
+  const refresh = () => {
+    const nr = computeVerdict();
+    $('#anRes', main).innerHTML = verdictHtml(nr);
+    bindResult();
+  };
+  f.addEventListener('input', () => { const d = formData(f); an.price = d.price; an.note = d.note ?? an.note; refresh(); });
+  bindSegs(f, (n, v) => { an[n] = v; refresh(); });
+  const fp = $('#anp', main);
+  fp.addEventListener('input', () => { const d = formData(fp); an.low = d.low; an.avg = d.avg; an.high = d.high; an.edited = true; refresh(); });
+  const bindResult = () => {
+    $('#copyNego', main)?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText($('#negoMsg', main).textContent); toast('Message copié'); } catch { toast('Copie impossible : sélectionne le texte', false); }
+    });
+  };
+  bindResult();
+  $('#anGo', main)?.addEventListener('click', runAi);
+  $('#anStop', main)?.addEventListener('click', () => anAbort && anAbort.abort());
+  $('#anNew', main)?.addEventListener('click', () => { an = { ...newAnalysis(), source: an.source, sellPlatform: an.sellPlatform }; render(); });
+  $('#anBuy', main)?.addEventListener('click', () => {
+    const p = an.ai ? an.ai.product : {};
+    purchaseSheet({ name: productName(p) || (an.note || '').split('\n')[0].slice(0, 80), price: amount(an.price), target_price: amount(an.avg),
+      min_price: amount(an.low), brand: p.brand, category: p.category, source: an.source });
+  });
 }
 
 // ----- Stock
@@ -358,6 +560,9 @@ function reglages(main) {
     <div class="card">${field('Me rappeler de sauvegarder', `<select id="rem">${[3, 7, 14, 30].map((d) => `<option value="${d}" ${d === bs.every ? 'selected' : ''}>tous les ${d} jours</option>`).join('')}</select>`)}
       <p class="muted small" id="persist" style="margin:0"></p></div>
 
+    <div class="section-title" id="ia"><span>Analyse photo (IA en ligne)</span></div>
+    <div class="card" id="aiCard">${aiSettingsHtml()}</div>
+
     <form id="sf" autocomplete="off">
     <div class="section-title"><span>Objectif</span></div>
     <div class="card">
@@ -367,6 +572,11 @@ function reglages(main) {
     <div class="section-title"><span>Critères d'achat</span></div>
     <div class="card"><div class="grid2">${field('Marge minimum (%)', `<input name="min_margin" inputmode="decimal" value="${esc(st.min_margin)}">`)}${field('ROI minimum (%)', `<input name="min_roi" inputmode="decimal" value="${esc(st.min_roi)}">`)}</div>
       <div class="grid2">${field('Bénéfice minimum', money('min_profit', st.min_profit))}${field('Emballage par vente', money('default_packaging', st.default_packaging))}</div></div>
+    <div class="section-title"><span>Verdict de l'analyse photo</span></div>
+    <div class="card"><div class="grid2">${field('Marge nette visée (%)', `<input name="deal_min_margin" inputmode="decimal" value="${esc(S.setting('deal_min_margin'))}">`)}${field('Bénéfice minimum', money('deal_min_profit', S.setting('deal_min_profit')))}</div>
+      <div class="grid2">${field('ROI minimum (%)', `<input name="deal_min_roi" inputmode="decimal" value="${esc(S.setting('deal_min_roi'))}">`)}${field('Délai de vente max (jours)', `<input name="deal_max_days" inputmode="numeric" value="${esc(S.setting('deal_max_days'))}">`)}</div>
+      ${field('Tes annonces', seg('seller_level', { standard: 'Standard', soigne: 'Soignées +10 %', premium: 'Premium +20 %' }, S.setting('seller_level') in AI.SELLER_LEVELS ? S.setting('seller_level') : 'soigne'))}
+      <p class="muted small" style="margin:0">Mêmes règles que l'Analyste du PC (réglages partagés par les sauvegardes). « Tes annonces » ajuste les prix estimés par l'IA à la qualité de tes annonces.</p></div>
     <div class="section-title"><span>Frais vendeur par plateforme</span></div>
     <div class="card">${['vinted', 'leboncoin', 'ebay', 'autre'].map((k) => `<div class="grid2">${field(`${S.PLATFORMS[k]} · % du prix`, `<input name="${k}_pct" inputmode="decimal" value="${esc(fee(k).pct)}">`)}${field('Fixe', money(k + '_fixed', fee(k).fixed))}</div>`).join('')}
       <p class="muted small" style="margin:0">Servent à pré-remplir les ventes et le calculateur. Corrige-les avec les montants réels.</p></div>
@@ -403,9 +613,14 @@ function reglages(main) {
     const d = formData(sf);
     const out = { goal_amount: amount(d.goal_amount) ?? 1000, goal_period: d.goal_period, goal_start: d.goal_start || '',
       min_margin: amount(d.min_margin) ?? 0, min_roi: amount(d.min_roi) ?? 0, min_profit: amount(d.min_profit) ?? 0, default_packaging: amount(d.default_packaging) ?? 0 };
+    const pos = (v, d) => { const x = amount(v); return x === null || x < 0 ? d : x; };
+    Object.assign(out, { deal_min_margin: pos(d.deal_min_margin, 30), deal_min_profit: pos(d.deal_min_profit, 15), deal_min_roi: pos(d.deal_min_roi, 25),
+      deal_max_days: Math.max(1, pos(d.deal_max_days, 30)), seller_level: d.seller_level in AI.SELLER_LEVELS ? d.seller_level : 'soigne' });
     for (const k of ['vinted', 'leboncoin', 'ebay', 'autre']) out['fees_' + k] = JSON.stringify({ pct: amount(d[k + '_pct']) || 0, fixed: amount(d[k + '_fixed']) || 0 });
     await S.saveSettings(out); toast('Réglages enregistrés');
   });
+  bindSegs(sf);
+  bindAiSettings(main);
   bindSegs(main.querySelector('[data-seg="theme"]').parentElement, (n, v) => { try { localStorage.setItem('theme', v); } catch {} applyTheme(); });
   $('#clearDemo', main)?.addEventListener('click', async () => {
     const keep = (r) => !r._demo;
@@ -420,6 +635,48 @@ function reglages(main) {
   });
 }
 
+function aiSettingsHtml() {
+  const cfg = aiConfig();
+  const keyPart = cfg.key
+    ? `<div class="kv"><span>Clé API</span><span>${esc(AI.maskKey(cfg.key))}</span></div>
+       <div class="actions" style="margin:10px 0 12px"><button class="btn sm" id="aiTest" type="button">Tester la clé</button><button class="btn sm danger" id="aiDel" type="button">Supprimer la clé</button></div>`
+    : `${field('Clé API Anthropic', '<input id="aiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…">')}
+       <button class="btn primary block" id="aiSave" type="button" style="margin-bottom:12px">Enregistrer la clé</button>
+       <details class="more"><summary>Comment obtenir une clé ?</summary><ol class="steps small">
+         <li>Sur le PC, va sur <b>console.anthropic.com</b> et crée un compte (ou connecte-toi).</li>
+         <li><b>Billing</b> : ajoute quelques euros de crédit (5 € suffisent pour des dizaines d'analyses). Tu peux y fixer une limite de dépense.</li>
+         <li><b>API Keys</b>, « Create Key » : copie la clé (elle commence par sk-ant-).</li>
+         <li>Envoie-la sur ton iPhone (Notes ou mail à toi-même), colle-la ici, puis efface le message.</li></ol></details>`;
+  return `${keyPart}
+    ${field('Modèle', `<select id="aiModel">${Object.entries(AI.MODELS).map(([id, m]) => `<option value="${id}" ${id === cfg.model ? 'selected' : ''}>${esc(m.label)} · ≈ ${eurc(AI.estimate(id, { web: cfg.web }).eur)}</option>`).join('')}</select>`)}
+    <label class="check"><input type="checkbox" id="aiWeb" ${cfg.web ? 'checked' : ''}><span><b>Recherche web des prix vendus</b><small>Plus fiable sur les prix, mais plus lent (1 min et plus) et ≈ ${eurc(AI.estimate(cfg.model, { web: true }).eur)} par analyse.</small></span></label>
+    <div class="grid2">${field('Plafond par mois', money('ai_budget', cfg.budget, '0 = sans plafond').replace('name="ai_budget"', 'id="aiBudget" name="ai_budget"'))}${field('Dépensé ce mois', `<div class="spent"><b>${esc(eurc(cfg.usage.eur))}</b> <span class="muted small">${cfg.usage.n} analyse${cfg.usage.n > 1 ? 's' : ''}</span></div>`)}</div>
+    <p class="muted small" style="margin:0">Ta clé reste uniquement sur ce téléphone : elle n'est ni dans les sauvegardes, ni envoyée au PC, ni sur GitHub. Les photos et ta note partent chez Anthropic seulement quand tu touches « Analyser ». Coûts estimés (tarifs publics, 1 $ ≈ 0,92 €) : ton relevé réel est sur console.anthropic.com.</p>`;
+}
+
+function bindAiSettings(main) {
+  const card = $('#aiCard', main);
+  const redraw = () => { card.innerHTML = aiSettingsHtml(); bindAiSettings(main); };
+  $('#aiSave', card)?.addEventListener('click', async () => {
+    const k = $('#aiKey', card).value.trim();
+    if (!AI.KEY_RE.test(k)) return toast('Clé invalide : elle commence par « sk-ant- »', false);
+    await S.setMeta('ai_key', k); toast('Clé enregistrée sur ce téléphone'); redraw();
+  });
+  $('#aiDel', card)?.addEventListener('click', async () => {
+    if (!confirm('Supprimer la clé API de ce téléphone ?')) return;
+    await S.setMeta('ai_key', ''); toast('Clé supprimée'); redraw();
+  });
+  $('#aiTest', card)?.addEventListener('click', async (e) => {
+    if (!navigator.onLine) return toast('Pas de réseau', false);
+    e.target.disabled = true; e.target.textContent = 'Test…';
+    const r = await AI.testKey(aiConfig().key, aiConfig().model);
+    toast(r.ok ? 'Clé valide' : r.error, r.ok); e.target.disabled = false; e.target.textContent = 'Tester la clé';
+  });
+  $('#aiModel', card).addEventListener('change', async (e) => { await S.setMeta('ai_model', e.target.value); toast('Modèle enregistré'); redraw(); });
+  $('#aiWeb', card).addEventListener('change', async (e) => { await S.setMeta('ai_web', e.target.checked); redraw(); });
+  $('#aiBudget', card).addEventListener('change', async (e) => { const v = amount(e.target.value); await S.setMeta('ai_budget', v === null || v < 0 ? AI.DEFAULT_BUDGET : v); toast('Plafond enregistré'); });
+}
+
 export function applyTheme() {
   let t = 'dark'; try { t = localStorage.getItem('theme') || 'dark'; } catch {}
   const light = t === 'light' || (t === 'auto' && matchMedia('(prefers-color-scheme: light)').matches);
@@ -432,23 +689,24 @@ export function plusSheet() {
   const { el, close } = sheet('Ajouter', `
     <button class="menu-btn" data-a="buy"><span class="ic">${icon('cart')}</span><span><b>Achat</b><small>Un article ou un lot que tu viens d'acheter</small></span></button>
     <button class="menu-btn" data-a="sell"><span class="ic">${icon('tag')}</span><span><b>Vente</b><small>Un article de ton stock vient d'être vendu</small></span></button>
+    <button class="menu-btn" data-a="scan"><span class="ic">${icon('camera')}</span><span><b>Analyser en photo</b><small>Brocante : photo, prix demandé, verdict ACHETER / NÉGOCIER / PASSER</small></span></button>
     <button class="menu-btn" data-a="calc"><span class="ic">${icon('calc')}</span><span><b>Calculer une affaire</b><small>Avant d'acheter : bénéfice, marge, prix max</small></span></button>`);
   $$('[data-a]', el).forEach((b) => b.addEventListener('click', () => {
     close();
-    setTimeout(() => ({ buy: () => purchaseSheet(), sell: () => saleSheet(), calc: () => { location.hash = '#/calcul'; } })[b.dataset.a](), 180);
+    setTimeout(() => ({ buy: () => purchaseSheet(), sell: () => saleSheet(), scan: () => { location.hash = '#/analyse'; }, calc: () => { location.hash = '#/calcul'; } })[b.dataset.a](), 180);
   }));
 }
 
 // ----- Achat rapide
 function purchaseSheet(pre = {}) {
   const { el, close } = sheet('Nouvel achat', `<form id="pf" autocomplete="off">
-    ${field('Article *', text('name', '', 'Ex. Veste Levi\'s, lot de jeux DS…', 'required enterkeyhint="next"'))}
+    ${field('Article *', text('name', pre.name ?? '', 'Ex. Veste Levi\'s, lot de jeux DS…', 'required enterkeyhint="next"'))}
     <div class="grid2">${field('Prix payé *', money('price', pre.price ?? ''))}${field('Frais (port, trajet)', money('fees'))}</div>
-    ${field('Acheté où ?', choices('source', S.PURCHASE_SOURCES, 'brocante'))}
+    ${field('Acheté où ?', choices('source', S.PURCHASE_SOURCES, pre.source || 'brocante'))}
     <div class="grid2">${field('Revente visée', money('target_price', pre.target_price ?? ''))}${field('Nombre d\'articles', '<input name="qty" type="number" inputmode="numeric" min="1" max="50" value="1">')}</div>
-    <details class="more"><summary>Plus de détails</summary>
-      <div class="grid2">${field('Catégorie', text('category', '', 'Vêtements…', 'list="dl-cat"'))}${field('Marque', text('brand', '', '', 'list="dl-brand"'))}</div>
-      <div class="grid2">${field('Prix minimum', money('min_price'))}${field('Date', `<input type="date" name="date" value="${S.today()}">`)}</div>
+    <details class="more"${pre.brand || pre.category ? ' open' : ''}><summary>Plus de détails</summary>
+      <div class="grid2">${field('Catégorie', text('category', pre.category ?? '', 'Vêtements…', 'list="dl-cat"'))}${field('Marque', text('brand', pre.brand ?? '', '', 'list="dl-brand"'))}</div>
+      <div class="grid2">${field('Prix minimum', money('min_price', pre.min_price ?? ''))}${field('Date', `<input type="date" name="date" value="${S.today()}">`)}</div>
       <div class="grid2">${field('État', `<select name="condition"><option value="">–</option>${['Neuf avec étiquette', 'Neuf sans étiquette', 'Très bon état', 'Bon état', 'Satisfaisant', 'Pour pièces'].map((v) => `<option>${v}</option>`).join('')}</select>`)}${field('Emplacement', text('location', '', 'Carton A…'))}</div>
       ${field('Notes', '<textarea name="notes" rows="2"></textarea>')}
     </details>
@@ -471,7 +729,8 @@ function purchaseSheet(pre = {}) {
     const items = await S.quickPurchase({ ...d, name: d.name.trim(), price: amount(d.price), fees: amount(d.fees) || 0,
       target_price: amount(d.target_price), min_price: amount(d.min_price) });
     close(); toast(items.length > 1 ? `${items.length} articles ajoutés` : 'Ajouté au stock');
-    if (current === 'calcul') location.hash = '#/stock'; else render();
+    if (current === 'analyse') { an = { ...newAnalysis(), source: an.source, sellPlatform: an.sellPlatform }; location.hash = '#/stock'; }
+    else if (current === 'calcul') location.hash = '#/stock'; else render();
   });
 }
 
@@ -656,5 +915,7 @@ export async function start() {
   window.addEventListener('hashchange', render);
   render();
   // Revient au premier plan : le rappel de sauvegarde est réévalué.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('.sheet-wrap')) render(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('.sheet-wrap') && current !== 'analyse') render(); });
+  // Réseau perdu ou retrouvé : le bouton « Analyser » se met à jour.
+  for (const ev of ['online', 'offline']) window.addEventListener(ev, () => { if (current === 'analyse' && !an.busy) render(); });
 }

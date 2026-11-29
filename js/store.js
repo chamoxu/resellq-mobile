@@ -36,6 +36,8 @@ export const DEFAULT_SETTINGS = {
   fees_vinted: JSON.stringify({ pct: 0, fixed: 0 }), fees_leboncoin: JSON.stringify({ pct: 0, fixed: 0 }),
   fees_ebay: JSON.stringify({ pct: 0, fixed: 0 }), fees_autre: JSON.stringify({ pct: 0, fixed: 0 }),
   default_packaging: '0.5',
+  // Analyse photo : mêmes réglages (et mêmes noms) que l'Analyste du PC, donc partagés par les sauvegardes.
+  deal_min_margin: '30', deal_min_profit: '15', deal_min_roi: '25', deal_max_days: '30', seller_level: 'soigne',
 };
 
 export const today = () => {
