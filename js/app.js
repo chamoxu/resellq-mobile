@@ -5,7 +5,7 @@ import * as A from './rules.js';
 import * as AI from './ai.js';
 import * as CA from './claude-app.js';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.2.1';
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
